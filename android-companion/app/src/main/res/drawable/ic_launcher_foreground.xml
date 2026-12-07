@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 左翼亮白 -->
+    <path
+        android:fillColor="#EBFFF5"
+        android:pathData="M54,24L31,79L54,67Z" />
+    <!-- 右翼高对比导航绿 -->
+    <path
+        android:fillColor="#00E676"
+        android:pathData="M54,24L77,79L54,67Z" />
+</vector>

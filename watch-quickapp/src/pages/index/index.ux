@@ -14,8 +14,8 @@
       <text class="section-hint" if="{{ hasActiveNav }}" onclick="enterNavPage">返回导航 ›</text>
     </div>
 
-    <!-- 收藏夹列表 -->
-    <list class="fav-list" bounces="true">
+    <!-- 收藏夹列表（关闭弹性回弹减少低端 RTOS 掉帧） -->
+    <list class="fav-list" bounces="false">
       <list-item
         for="{{ favorites }}"
         type="favItem"
@@ -23,19 +23,19 @@
         onclick="onTapFavorite($item)"
       >
         <div class="fav-card">
-          <div class="mode-badge {{ getModeBadgeClass($item.m) }}">
-            <text class="mode-text">{{ getModeLabel($item.m) }}</text>
+          <div class="mode-badge {{ $item.badgeClass }}">
+            <text class="mode-text">{{ $item.modeLabel }}</text>
           </div>
           <div class="fav-info">
             <text class="fav-name">{{ $item.n }}</text>
-            <text class="fav-sub">{{ $item.placeholder ? '请在手机端同步坐标' : '点击立即规划路线' }}</text>
+            <text class="fav-sub">{{ $item.subText }}</text>
           </div>
           <text class="fav-arrow">›</text>
         </div>
       </list-item>
     </list>
 
-    <!-- 发起等待遮罩 -->
+    <!-- 发起等待遮罩（使用纯黑底避免 LVGL 半透明混合开销） -->
     <div class="overlay" if="{{ startingName !== '' }}" onclick="cancelWaiting">
       <div class="overlay-card">
         <text class="overlay-title">正在唤起手机算路</text>
@@ -51,13 +51,30 @@ import router from '@system.router'
 import vibrator from '@system.vibrator'
 import bridge from '../../common/bridge'
 
+function decorateFavorites(rawList) {
+  const out = []
+  for (let i = 0; i < rawList.length; i++) {
+    const it = rawList[i]
+    const m = it.m || 'ride'
+    out.push({
+      id: it.id,
+      n: it.n,
+      m: m,
+      placeholder: !!it.placeholder,
+      modeLabel: m === 'walk' ? '步行' : (m === 'ebike' ? '电驴' : '骑行'),
+      badgeClass: m === 'walk' ? 'badge-walk' : (m === 'ebike' ? 'badge-ebike' : 'badge-ride'),
+      subText: it.placeholder ? '请在手机端同步坐标' : '点击立即规划路线'
+    })
+  }
+  return out
+}
+
 export default {
   private: {
     connStatus: 'DISCONNECTED',
     favorites: [],
     startingName: '',
-    hasActiveNav: false,
-    waitTimer: null
+    hasActiveNav: false
   },
 
   computed: {
@@ -79,13 +96,14 @@ export default {
   },
 
   onInit() {
+    this._waitTimer = null
     this._onStatus = (st) => {
       this.connStatus = st
     }
     this._onMessage = (msg) => {
       if (!msg || !msg.t) return
       if (msg.t === 'FAV_SYNC' && Array.isArray(msg.list)) {
-        this.favorites = msg.list.slice(0, 8)
+        this.favorites = decorateFavorites(msg.list.slice(0, 8))
       } else if (msg.t === 'NAV_TICK' || msg.t === 'ROUTE_WIN') {
         this.hasActiveNav = true
         this.clearWaitTimer()
@@ -100,16 +118,15 @@ export default {
   onShow() {
     bridge.init()
     this.connStatus = bridge.status
-    this.favorites = bridge.favorites.slice()
+    this.favorites = decorateFavorites(bridge.favorites)
     this.hasActiveNav = !!bridge.lastNavTick
 
     bridge.onStatusChange(this._onStatus)
     bridge.onMessage(this._onMessage)
     bridge.loadFavoritesFromStorage((list) => {
-      this.favorites = list.slice()
+      this.favorites = decorateFavorites(list)
     })
     bridge.checkApkStatus()
-    bridge.sendPing()
   },
 
   onHide() {
@@ -134,10 +151,10 @@ export default {
     try {
       vibrator.vibrate({ mode: 'short' })
     } catch (e) {}
-    this.startingName = item.n + ' (' + this.getModeLabel(item.m) + ')'
-    bridge.sendStartFav(item.id, item.m || 'ride')
+    this.startingName = item.n + ' (' + item.modeLabel + ')'
+    bridge.sendStartFav(item.id, item.m)
     this.clearWaitTimer()
-    this.waitTimer = setTimeout(() => {
+    this._waitTimer = setTimeout(() => {
       this.startingName = ''
     }, 10000)
   },
@@ -148,26 +165,14 @@ export default {
   },
 
   clearWaitTimer() {
-    if (this.waitTimer) {
-      clearTimeout(this.waitTimer)
-      this.waitTimer = null
+    if (this._waitTimer) {
+      clearTimeout(this._waitTimer)
+      this._waitTimer = null
     }
   },
 
   enterNavPage() {
     router.push({ uri: 'pages/nav' })
-  },
-
-  getModeLabel(mode) {
-    if (mode === 'walk') return '步行'
-    if (mode === 'ebike') return '电驴'
-    return '骑行'
-  },
-
-  getModeBadgeClass(mode) {
-    if (mode === 'walk') return 'badge-walk'
-    if (mode === 'ebike') return 'badge-ebike'
-    return 'badge-ride'
   }
 }
 </script>
@@ -345,7 +350,7 @@ export default {
   top: 0;
   width: 390px;
   height: 100%;
-  background-color: rgba(0, 0, 0, 0.85);
+  background-color: #000000;
   justify-content: center;
   align-items: center;
 }

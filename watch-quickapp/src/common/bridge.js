@@ -2,7 +2,7 @@ import interconnect from '@system.interconnect'
 import storage from '@system.storage'
 
 const FAV_STORAGE_KEY = 'velanav_favorites_v1'
-const PING_INTERVAL_MS = 5000
+const IDLE_PING_MS = 12000
 
 const DEFAULT_FAVORITES = [
   { id: 'home', n: '回家', lat: 0, lng: 0, m: 'ride', placeholder: true },
@@ -12,10 +12,11 @@ const DEFAULT_FAVORITES = [
 class VelaBridge {
   constructor() {
     this.conn = null
-    this.status = 'DISCONNECTED' // CONNECTED | CONNECTING | DISCONNECTED
+    this.status = 'DISCONNECTED'
     this.pingTimer = null
     this.reconnectTimer = null
-    this.lastPongTs = 0
+    this.reconnectAttempts = 0
+    this.lastRxTs = 0
     this.messageListeners = []
     this.statusListeners = []
     this.favorites = DEFAULT_FAVORITES.slice()
@@ -44,27 +45,24 @@ class VelaBridge {
     try {
       this.conn = interconnect.instance()
     } catch (e) {
-      console.error('[Bridge] interconnect.instance() failed:', e)
       this.setStatus('DISCONNECTED')
       return
     }
 
     this.conn.onopen = () => {
-      console.info('[Bridge] interconnect onopen')
+      this.reconnectAttempts = 0
       this.setStatus('CONNECTED')
       this.sendPing()
       this.startPingLoop()
     }
 
-    this.conn.onclose = (data) => {
-      console.warn('[Bridge] interconnect onclose:', JSON.stringify(data))
+    this.conn.onclose = () => {
       this.setStatus('DISCONNECTED')
       this.stopPingLoop()
       this.scheduleReconnect()
     }
 
-    this.conn.onerror = (data) => {
-      console.error('[Bridge] interconnect onerror:', JSON.stringify(data))
+    this.conn.onerror = () => {
       this.setStatus('DISCONNECTED')
       this.scheduleReconnect()
     }
@@ -79,17 +77,17 @@ class VelaBridge {
 
   checkApkStatus() {
     if (!this.conn || typeof this.conn.getApkStatus !== 'function') return
-    this.setStatus('CONNECTING')
+    if (this.status !== 'CONNECTED') this.setStatus('CONNECTING')
     this.conn.getApkStatus({
       success: (res) => {
         const ready = res && (res.status === 'CONNECTED' || res.status === 1 || res.ready === true)
         this.setStatus(ready ? 'CONNECTED' : 'DISCONNECTED')
         if (ready) {
+          this.reconnectAttempts = 0
           this.sendPing()
         }
       },
-      fail: (err, code) => {
-        console.warn('[Bridge] getApkStatus fail:', code, err)
+      fail: () => {
         this.setStatus('DISCONNECTED')
       }
     })
@@ -97,18 +95,23 @@ class VelaBridge {
 
   scheduleReconnect() {
     if (this.reconnectTimer) return
-    this.setStatus('CONNECTING')
+    // 退避重连：5s -> 10s -> 15s，避免断连时高频轮询拖慢手表 UI
+    const delay = Math.min(15000, 5000 + this.reconnectAttempts * 5000)
+    this.reconnectAttempts++
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       this.checkApkStatus()
-    }, 3000)
+    }, delay)
   }
 
   startPingLoop() {
     this.stopPingLoop()
     this.pingTimer = setInterval(() => {
-      this.sendPing()
-    }, PING_INTERVAL_MS)
+      // 仅在超过 10 秒未收到任何手机数据包时发心跳，导航期间不抢占 BLE 带宽
+      if (Date.now() - this.lastRxTs > 10000) {
+        this.sendPing()
+      }
+    }, IDLE_PING_MS)
   }
 
   stopPingLoop() {
@@ -124,9 +127,7 @@ class VelaBridge {
     for (let i = 0; i < this.statusListeners.length; i++) {
       try {
         this.statusListeners[i](nextStatus)
-      } catch (e) {
-        console.error('[Bridge] status listener error:', e)
-      }
+      } catch (e) {}
     }
   }
 
@@ -153,34 +154,30 @@ class VelaBridge {
   }
 
   handleRawMessage(raw) {
-    let payloadStr = ''
+    let msg = null
     if (typeof raw === 'string') {
-      payloadStr = raw
+      try { msg = JSON.parse(raw) } catch (e) { return }
     } else if (raw && typeof raw.data === 'string') {
-      payloadStr = raw.data
+      try { msg = JSON.parse(raw.data) } catch (e) { return }
     } else if (raw && raw.data && typeof raw.data === 'object') {
-      this.dispatchMessage(raw.data)
-      return
+      msg = raw.data
     }
-    if (!payloadStr) return
-
-    try {
-      const msg = JSON.parse(payloadStr)
-      this.dispatchMessage(msg)
-    } catch (e) {
-      console.error('[Bridge] JSON parse failed:', payloadStr)
-    }
+    if (msg) this.dispatchMessage(msg)
   }
 
   dispatchMessage(msg) {
     if (!msg || !msg.t) return
+    this.lastRxTs = Date.now()
     this.setStatus('CONNECTED')
 
-    if (msg.t === 'PONG') {
-      this.lastPongTs = Date.now()
-    } else if (msg.t === 'PING') {
+    if (msg.t === 'PING') {
       this.send({ t: 'PONG', v: 1 })
-    } else if (msg.t === 'FAV_SYNC' && Array.isArray(msg.list)) {
+      return
+    }
+    if (msg.t === 'PONG') {
+      return
+    }
+    if (msg.t === 'FAV_SYNC' && Array.isArray(msg.list)) {
       this.favorites = msg.list.slice(0, 8)
       this.saveFavoritesToStorage(this.favorites)
     } else if (msg.t === 'ROUTE_WIN') {
@@ -195,9 +192,7 @@ class VelaBridge {
     for (let i = 0; i < this.messageListeners.length; i++) {
       try {
         this.messageListeners[i](msg)
-      } catch (e) {
-        console.error('[Bridge] message listener error:', e)
-      }
+      } catch (e) {}
     }
   }
 
@@ -213,7 +208,6 @@ class VelaBridge {
       data: serialized,
       success: () => {},
       fail: (err, code) => {
-        console.warn('[Bridge] send failed:', code, err)
         if (code === 1001 || code === 1006 || code === 204) {
           this.setStatus('DISCONNECTED')
         }
@@ -245,9 +239,7 @@ class VelaBridge {
             if (Array.isArray(parsed) && parsed.length > 0) {
               this.favorites = parsed.slice(0, 8)
             }
-          } catch (e) {
-            console.warn('[Bridge] parse stored favorites failed')
-          }
+          } catch (e) {}
         }
         if (typeof cb === 'function') cb(this.favorites)
       },
@@ -263,9 +255,7 @@ class VelaBridge {
         key: FAV_STORAGE_KEY,
         value: JSON.stringify(list || [])
       })
-    } catch (e) {
-      console.warn('[Bridge] save favorites failed:', e)
-    }
+    } catch (e) {}
   }
 }
 
