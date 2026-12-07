@@ -1,88 +1,81 @@
 <template>
   <div class="root" onclick="onUserTouch">
-    <div class="stage" style="transform: {{ burnTransform }};">
-      <!-- 顶栏 (高 48px) -->
-      <div class="top-bar">
-        <text class="eta-text {{ isDimmed ? 'dim-muted' : '' }}">{{ etaSummary }}</text>
-        <div
-          class="lock-btn {{ brightLock ? 'lock-on' : '' }}"
-          if="{{ !isDimmed }}"
-          onclick="toggleBrightLock"
-        >
-          <text class="lock-text">{{ brightLock ? '高亮锁' : '省电' }}</text>
-        </div>
-      </div>
-
-      <!-- 偏航重算提示条 -->
-      <div class="yaw-banner" if="{{ isYaw }}">
-        <text class="yaw-text">偏航 · 正在重新算路...</text>
-      </div>
-
-      <!-- 中部 Swiper (高 340px): Slide 0 HUD 主屏 / Slide 1 零重排 DOM 车头朝上轨迹副屏 -->
-      <swiper
-        class="main-swiper"
-        index="{{ currentTab }}"
-        loop="false"
-        onchange="onSwiperChange"
+    <!-- 顶栏 (高 48px) -->
+    <div class="top-bar">
+      <text class="eta-text {{ isDimmed ? 'dim-muted' : '' }}">{{ etaSummary }}</text>
+      <div
+        class="lock-btn {{ brightLock ? 'lock-on' : '' }}"
+        if="{{ !isDimmed }}"
+        onclick="toggleBrightLock"
       >
-        <!-- Slide 0: HUD 转向诱导主视图 -->
-        <div class="hud-page">
-          <div class="hud-top">
-            <image class="turn-icon" src="{{ iconSrc }}"></image>
-            <div class="dist-box">
-              <text class="dist-num {{ isDimmed ? 'dist-num-dim' : '' }}">{{ segDistValue }}</text>
-              <text class="dist-unit">{{ segDistUnit }}</text>
-            </div>
-          </div>
-          <div class="road-box">
-            <text class="road-prefix" if="{{ !isDimmed }}">进入</text>
-            <text class="road-name {{ isDimmed ? 'road-dim' : '' }}">{{ nextRoad }}</text>
-          </div>
-          <text class="mode-foot" if="{{ !isDimmed }}">{{ modeFootText }}</text>
-        </div>
-
-        <!-- Slide 1: 零 Canvas 原生 div+transform 轨迹（仅切到本页且未暗屏时挂载） -->
-        <div class="track-page">
-          <div class="track-viewport" if="{{ currentTab === 1 && !isDimmed }}">
-            <div class="ring-inner"></div>
-            <!-- 旋转与平移图层：NAV_TICK 时仅更新外层 transform，避免每秒销毁重建子节点 -->
-            <div class="map-layer" style="transform: {{ mapTransform }};">
-              <div
-                for="{{ trackSegments }}"
-                class="route-seg"
-                style="left: {{ $item.x }}px; top: {{ $item.y }}px; width: {{ $item.w }}px; transform: rotate({{ $item.a }}deg);"
-              ></div>
-            </div>
-            <div class="self-dot"></div>
-          </div>
-
-          <!-- 顶部悬浮简版转向条 -->
-          <div class="float-bar">
-            <text class="float-text">{{ miniArrow }} {{ segDistValue }}{{ segDistUnit }} {{ nextRoad }}</text>
-          </div>
-          <!-- 右上角指北针小标 -->
-          <div class="compass-pill">
-            <text class="compass-text">N {{ heading }}°</text>
-          </div>
-        </div>
-      </swiper>
-
-      <!-- 底栏 (高 62px，暗屏巡航态隐藏) -->
-      <div class="bottom-bar" if="{{ !isDimmed }}">
-        <div class="mute-btn {{ isMuted ? 'mute-active' : '' }}" onclick="toggleMute">
-          <text class="btn-text">{{ isMuted ? '已静音' : '震动开' }}</text>
-        </div>
-        <div
-          class="stop-btn {{ confirmStop ? 'stop-confirm' : '' }}"
-          onclick="onTapStop"
-          onlongpress="executeStopNav"
-        >
-          <text class="stop-text">{{ confirmStop ? '再点结束' : '结束' }}</text>
-        </div>
+        <text class="lock-text">{{ brightLock ? '高亮锁' : '省电' }}</text>
       </div>
     </div>
 
-    <!-- 到达目的地庆祝卡片（纯黑背景无半透明混合） -->
+    <!-- 偏航重算提示条 -->
+    <div class="yaw-banner" if="{{ isYaw }}">
+      <text class="yaw-text">偏航 · 正在重新算路...</text>
+    </div>
+
+    <!-- 中部 Swiper (高 340px): Slide 0 HUD 主屏 / Slide 1 轻量轨迹副屏 -->
+    <swiper
+      class="main-swiper"
+      index="{{ currentTab }}"
+      loop="false"
+      onchange="onSwiperChange"
+    >
+      <!-- Slide 0: HUD 转向诱导主视图 -->
+      <div class="hud-page">
+        <div class="hud-top" style="margin-top: {{ burnShiftY }}px;">
+          <image class="turn-icon" src="{{ iconSrc }}"></image>
+          <div class="dist-box">
+            <text class="dist-num {{ isDimmed ? 'dist-num-dim' : '' }}">{{ segDistValue }}</text>
+            <text class="dist-unit">{{ segDistUnit }}</text>
+          </div>
+        </div>
+        <div class="road-box">
+          <text class="road-prefix" if="{{ !isDimmed }}">进入</text>
+          <text class="road-name {{ isDimmed ? 'road-dim' : '' }}">{{ nextRoad }}</text>
+        </div>
+        <text class="mode-foot" if="{{ !isDimmed }}">{{ modeFootText }}</text>
+      </div>
+
+      <!-- Slide 1: 轻量 DOM 轨迹副屏（绝不对大容器使用 transform，避免 LVGL 离屏缓冲 OOM 重启） -->
+      <div class="track-page">
+        <div class="ring-inner"></div>
+        <div
+          class="route-seg"
+          for="{{ routeSegs }}"
+          style="left: {{ $item.l }}px; top: {{ $item.t }}px; width: {{ $item.w }}px; transform: rotate({{ $item.a }}deg);"
+        ></div>
+        <div class="self-dot"></div>
+
+        <!-- 顶部悬浮简版转向条 -->
+        <div class="float-bar">
+          <text class="float-text">{{ miniArrow }} {{ segDistValue }}{{ segDistUnit }} {{ nextRoad }}</text>
+        </div>
+        <!-- 右上角指北针小标 -->
+        <div class="compass-pill">
+          <text class="compass-text">N {{ heading }}°</text>
+        </div>
+      </div>
+    </swiper>
+
+    <!-- 底栏 (高 62px，暗屏巡航态隐藏) -->
+    <div class="bottom-bar" if="{{ !isDimmed }}">
+      <div class="mute-btn {{ isMuted ? 'mute-active' : '' }}" onclick="toggleMute">
+        <text class="btn-text">{{ isMuted ? '已静音' : '震动开' }}</text>
+      </div>
+      <div
+        class="stop-btn {{ confirmStop ? 'stop-confirm' : '' }}"
+        onclick="onTapStop"
+        onlongpress="executeStopNav"
+      >
+        <text class="stop-text">{{ confirmStop ? '再点结束' : '结束' }}</text>
+      </div>
+    </div>
+
+    <!-- 到达目的地庆祝卡片（使用 absolute 替代 fixed，兼容 Vela 布局引擎） -->
     <div class="arrived-overlay" if="{{ arrived }}" onclick="exitToHome">
       <div class="arrived-card">
         <image class="arrived-icon" src="/common/icons/ic_destination.png"></image>
@@ -99,9 +92,8 @@ import brightness from '@system.brightness'
 import bridge from '../../common/bridge'
 import navVibrator from '../../common/vibrator'
 
-const ANCHOR_X = 195
-const ANCHOR_Y = 250
-const MAX_SEGMENTS = 24
+const MAX_SEGMENTS = 16
+const TRACK_REDRAW_INTERVAL_MS = 1800
 
 const ICON_MAP = {
   0: '/common/icons/ic_yaw.png',
@@ -143,19 +135,16 @@ export default {
     remDist: 0,
     remTime: 0,
     heading: 0,
+    routeSegs: [],
     isYaw: false,
     arrived: false,
 
-    // 副屏轻量渲染数据（仅在 Slide 1 激活时更新）
-    trackSegments: [],
-    mapTransform: 'rotate(0deg) translate(0px, 0px)',
-
-    // 省电与防烧屏状态
+    // 省电与防烧屏状态（仅微小 margin 偏移，不触发大容器离屏缓冲）
     brightLock: false,
     isDimmed: false,
     isMuted: false,
     confirmStop: false,
-    burnTransform: 'translate(0px, 0px)'
+    burnShiftY: 0
   },
 
   computed: {
@@ -189,14 +178,15 @@ export default {
   },
 
   onInit() {
-    // 非响应式内部字段，避免 Vela 框架深度劫持坐标数组与定时器
-    this._rawPts = []
-    this._cachedSegments = []
+    this._windowPts = []
     this._heading = 0
+    this._lastDrawnHeading = -999
+    this._lastTrackDrawTs = 0
     this._offsetX = 0
     this._offsetY = 0
     this._suppressDrawUntil = 0
     this._savedBrightness = 160
+    this._keepOnTimer = null
     this._dimTimer = null
     this._burnShiftTimer = null
     this._confirmStopTimer = null
@@ -205,11 +195,10 @@ export default {
     this._onMessage = (msg) => {
       if (!msg || !msg.t) return
       if (msg.t === 'ROUTE_WIN' && Array.isArray(msg.pts)) {
-        this._rawPts = msg.pts
+        this._windowPts = msg.pts
         this._offsetX = 0
         this._offsetY = 0
-        this.rebuildSegmentsCache()
-        this.syncTrackViewIfVisible()
+        this.updateRouteLayer(true)
       } else if (msg.t === 'NAV_TICK') {
         this.applyNavTick(msg)
       } else if (msg.t === 'NAV_END') {
@@ -221,16 +210,21 @@ export default {
   onShow() {
     bridge.init()
     navVibrator.reset()
-    this.enableKeepScreenOn()
     bridge.onMessage(this._onMessage)
 
     if (bridge.lastRouteWin && Array.isArray(bridge.lastRouteWin.pts)) {
-      this._rawPts = bridge.lastRouteWin.pts
-      this.rebuildSegmentsCache()
+      this._windowPts = bridge.lastRouteWin.pts
     }
     if (bridge.lastNavTick) {
       this.applyNavTick(bridge.lastNavTick)
     }
+
+    // 延迟 150ms 设置屏幕常亮，避免与页面转场动画抢占固件资源
+    this._keepOnTimer = setTimeout(() => {
+      this._keepOnTimer = null
+      this.enableKeepScreenOn()
+    }, 150)
+
     bridge.sendPing()
     this.scheduleCruiseDim()
   },
@@ -266,14 +260,13 @@ export default {
       brightness.setValue({ value: this._savedBrightness || 160 })
     } catch (e) {}
     this.isDimmed = false
-    this.burnTransform = 'translate(0px, 0px)'
+    this.burnShiftY = 0
   },
 
   applyNavTick(tick) {
     if (this.arrived) this.arrived = false
 
     const nextMode = tick.m || 'ride'
-    const modeChanged = nextMode !== this.navMode
     const iconCode = Number(tick.ic || 9)
     const segDist = Number(tick.sd || 0)
     const nextRoad = tick.nr || '沿当前道路前行'
@@ -282,7 +275,6 @@ export default {
     const heading = Number(tick.hd || 0)
     const isYaw = tick.yaw === 1
 
-    // 仅在数值真正变化时写响应式字段，减少手表端无谓重绘
     if (this.navMode !== nextMode) this.navMode = nextMode
     if (this.iconCode !== iconCode) this.iconCode = iconCode
     if (this.segDist !== segDist) this.segDist = segDist
@@ -295,78 +287,96 @@ export default {
     this._offsetX = Number(tick.ox || 0)
     this._offsetY = Number(tick.oy || 0)
 
-    if (modeChanged && this._rawPts.length > 1) {
-      this.rebuildSegmentsCache()
-      this.syncTrackViewIfVisible()
-    } else if (this.currentTab === 1 && !this.isDimmed && Date.now() >= this._suppressDrawUntil) {
-      if (this.heading !== heading) this.heading = heading
-      this.updateMapTransform()
-    }
-
     const inWarningZone = navVibrator.evaluateTick(tick)
     if (inWarningZone || isYaw) {
       this.wakeFromDim()
     } else if (!this.isDimmed && !this._dimTimer) {
       this.scheduleCruiseDim()
     }
+
+    if (this.currentTab === 1 && !this.isDimmed) {
+      if (this.heading !== heading) this.heading = heading
+      this.updateRouteLayer(false)
+    }
   },
 
   /**
-   * 仅在收到新 ROUTE_WIN 时将折线顶点预计算为 <= 24 段 div 几何描述，避免 1Hz 重建节点
+   * 轻量 DOM 线段轨迹：
+   * - 抽稀至 <= 16 段，每段仅用单个 rotate，不对大容器做 transform，彻底避免 LVGL OOM 重启
+   * - 节流至 1.8s 刷新一次（或航向变化 >= 12° / 收到新窗口时立即刷新）
    */
-  rebuildSegmentsCache() {
-    const pts = this._rawPts
-    if (!pts || pts.length < 2) {
-      this._cachedSegments = []
+  updateRouteLayer(force) {
+    if (this.currentTab !== 1 || this.isDimmed) return
+    const now = Date.now()
+    if (now < this._suppressDrawUntil) return
+
+    const hdDelta = Math.abs(this._heading - this._lastDrawnHeading)
+    const significantTurn = hdDelta >= 12 && hdDelta <= 348
+    if (!force && !significantTurn && (now - this._lastTrackDrawTs) < TRACK_REDRAW_INTERVAL_MS) {
       return
     }
+
+    const pts = this._windowPts
+    if (!pts || pts.length < 2) {
+      this.clearRouteLayer()
+      return
+    }
+
+    this._lastTrackDrawTs = now
+    this._lastDrawnHeading = this._heading
+
+    const anchorX = 195
+    const anchorY = 250
     const scale = this.navMode === 'walk' ? 1.5 : 0.85
+    const rad = (this._heading * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
+
     const step = pts.length > MAX_SEGMENTS + 1
       ? Math.ceil((pts.length - 1) / MAX_SEGMENTS)
       : 1
 
     const segs = []
-    let prevX = pts[0][0] * scale
-    let prevY = -pts[0][1] * scale
+    let prevX = anchorX + ((pts[0][0] - this._offsetX) * cos - (pts[0][1] - this._offsetY) * sin) * scale
+    let prevY = anchorY + (-(pts[0][0] - this._offsetX) * sin - (pts[0][1] - this._offsetY) * cos) * scale
 
     for (let i = step; i < pts.length; i += step) {
       const idx = i >= pts.length ? pts.length - 1 : i
-      const curX = pts[idx][0] * scale
-      const curY = -pts[idx][1] * scale
+      const dxm = pts[idx][0] - this._offsetX
+      const dym = pts[idx][1] - this._offsetY
+      const curX = anchorX + (dxm * cos - dym * sin) * scale
+      const curY = anchorY + (-dxm * sin - dym * cos) * scale
+
+      // 裁掉完全在可视区域外的线段，减少无效节点
+      if (
+        (prevX < -40 && curX < -40) || (prevX > 430 && curX > 430) ||
+        (prevY < -40 && curY < -40) || (prevY > 380 && curY > 380)
+      ) {
+        prevX = curX
+        prevY = curY
+        continue
+      }
+
       const dx = curX - prevX
       const dy = curY - prevY
       const len = Math.sqrt(dx * dx + dy * dy)
-      if (len >= 2) {
+      if (len >= 3) {
         const angle = Math.round((Math.atan2(dy, dx) * 180) / Math.PI)
         segs.push({
-          x: Math.round(ANCHOR_X + prevX),
-          y: Math.round(ANCHOR_Y + prevY - 5),
-          w: Math.round(len + 6),
+          l: Math.round((prevX + curX) / 2 - len / 2),
+          t: Math.round((prevY + curY) / 2 - 5),
+          w: Math.round(len + 4),
           a: angle
         })
       }
       prevX = curX
       prevY = curY
     }
-    this._cachedSegments = segs
+    this.routeSegs = segs
   },
 
-  syncTrackViewIfVisible() {
-    if (this.currentTab !== 1 || this.isDimmed) return
-    if (Date.now() < this._suppressDrawUntil) return
-    if (this.heading !== this._heading) this.heading = this._heading
-    this.trackSegments = this._cachedSegments
-    this.updateMapTransform()
-  },
-
-  updateMapTransform() {
-    const scale = this.navMode === 'walk' ? 1.5 : 0.85
-    const tx = Math.round(-this._offsetX * scale)
-    const ty = Math.round(this._offsetY * scale)
-    const next = 'rotate(' + this._heading + 'deg) translate(' + tx + 'px, ' + ty + 'px)'
-    if (this.mapTransform !== next) {
-      this.mapTransform = next
-    }
+  clearRouteLayer() {
+    if (this.routeSegs.length > 0) this.routeSegs = []
   },
 
   handleNavEnd(msg) {
@@ -382,19 +392,19 @@ export default {
   onSwiperChange(e) {
     this.currentTab = e && typeof e.index === 'number' ? e.index : 0
     this.wakeFromDim()
-    // 滑动动画期间暂停更新轨迹，防止拖动掉帧
     this._suppressDrawUntil = Date.now() + 300
     if (this._swiperDelayTimer) {
       clearTimeout(this._swiperDelayTimer)
       this._swiperDelayTimer = null
     }
     if (this.currentTab === 1) {
+      if (this.heading !== this._heading) this.heading = this._heading
       this._swiperDelayTimer = setTimeout(() => {
         this._swiperDelayTimer = null
-        this.syncTrackViewIfVisible()
+        this.updateRouteLayer(true)
       }, 320)
-    } else if (this.trackSegments.length > 0) {
-      this.trackSegments = []
+    } else {
+      this.clearRouteLayer()
     }
   },
 
@@ -441,7 +451,6 @@ export default {
     router.back()
   },
 
-  // --- 一次性定时器驱动的智能巡航伪 AOD（零 1Hz 轮询开销） ---
   scheduleCruiseDim() {
     if (this._dimTimer) {
       clearTimeout(this._dimTimer)
@@ -461,15 +470,14 @@ export default {
 
   enterCruiseDim() {
     this.isDimmed = true
+    this.clearRouteLayer()
     try {
       brightness.setValue({ value: 15 })
     } catch (e) {}
     if (!this._burnShiftTimer) {
       this._burnShiftTimer = setInterval(() => {
         if (!this.isDimmed) return
-        const sx = Math.floor(Math.random() * 7) - 3
-        const sy = Math.floor(Math.random() * 7) - 3
-        this.burnTransform = 'translate(' + sx + 'px, ' + sy + 'px)'
+        this.burnShiftY = this.burnShiftY === 0 ? 4 : 0
       }, 60000)
     }
   },
@@ -477,16 +485,22 @@ export default {
   wakeFromDim() {
     if (this.isDimmed) {
       this.isDimmed = false
-      this.burnTransform = 'translate(0px, 0px)'
+      this.burnShiftY = 0
       try {
         brightness.setValue({ value: this._savedBrightness || 180 })
       } catch (e) {}
-      this.syncTrackViewIfVisible()
+      if (this.currentTab === 1) {
+        this.updateRouteLayer(true)
+      }
     }
     this.scheduleCruiseDim()
   },
 
   stopAllTimers() {
+    if (this._keepOnTimer) {
+      clearTimeout(this._keepOnTimer)
+      this._keepOnTimer = null
+    }
     if (this._dimTimer) {
       clearTimeout(this._dimTimer)
       this._dimTimer = null
@@ -511,13 +525,9 @@ export default {
 .root {
   width: 390px;
   height: 100%;
-  background-color: #000000;
-}
-
-.stage {
-  width: 390px;
-  height: 100%;
+  position: relative;
   flex-direction: column;
+  background-color: #000000;
   padding-top: 32px;
   padding-bottom: 32px;
 }
@@ -664,18 +674,11 @@ export default {
   margin-top: 16px;
 }
 
-/* --- 零 Canvas 原生 div+transform 轨迹副屏 --- */
 .track-page {
   width: 390px;
   height: 340px;
   position: relative;
   background-color: #05080a;
-}
-
-.track-viewport {
-  width: 390px;
-  height: 340px;
-  position: relative;
 }
 
 .ring-inner {
@@ -688,21 +691,12 @@ export default {
   border: 2px solid #162028;
 }
 
-.map-layer {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 390px;
-  height: 340px;
-  transform-origin: 195px 250px;
-}
-
 .route-seg {
   position: absolute;
   height: 10px;
   border-radius: 5px;
   background-color: #00e676;
-  transform-origin: 0px 5px;
+  transform-origin: 50% 50%;
 }
 
 .self-dot {
@@ -808,7 +802,7 @@ export default {
 }
 
 .arrived-overlay {
-  position: fixed;
+  position: absolute;
   left: 0;
   top: 0;
   width: 390px;
