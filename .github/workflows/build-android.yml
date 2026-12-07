@@ -1,0 +1,127 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "构建类型 (release 需先配置 KEYSTORE_BASE64，未配置时自动回退 debug)"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+      create_release:
+        description: "是否同时发布为 GitHub Release"
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - "android-companion/**"
+      - ".github/workflows/build-android.yml"
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-companion
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Configure local.properties (AMap Key & Optional Node ID)
+        env:
+          AMAP_API_KEY: ${{ secrets.AMAP_API_KEY }}
+          WEAR_NODE_ID: ${{ secrets.WEAR_NODE_ID }}
+        run: |
+          {
+            echo "AMAP_API_KEY=${AMAP_API_KEY:-YOUR_AMAP_ANDROID_API_KEY}"
+            if [ -n "$WEAR_NODE_ID" ]; then
+              echo "WEAR_NODE_ID=$WEAR_NODE_ID"
+            fi
+          } > local.properties
+
+      - name: Configure unified signing keystore (if KEYSTORE_BASE64 secret is set)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            mkdir -p app/keystore
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > app/keystore/velanav.jks
+            cat > keystore.properties <<EOF
+          storeFile=keystore/velanav.jks
+          storePassword=${KEYSTORE_PASSWORD:-velanav123456}
+          keyAlias=${KEY_ALIAS:-velanav}
+          keyPassword=${KEY_PASSWORD:-velanav123456}
+          EOF
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 KEYSTORE_BASE64 Secret，将构建未绑定同源签名的 debug APK（与手表 interconnect 联调需配置同源 velanav.jks）。"
+          fi
+
+      - name: Decide Gradle build task
+        id: target
+        run: |
+          REQUESTED="${{ inputs.build_type || 'release' }}"
+          HAS_KS="${{ steps.signing.outputs.has_keystore }}"
+          if [ "$REQUESTED" = "release" ] && [ "$HAS_KS" = "true" ]; then
+            echo "task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_src=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=VelaNav-release.apk" >> "$GITHUB_OUTPUT"
+          else
+            echo "task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_src=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_name=VelaNav-debug.apk" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        run: |
+          gradle ${{ steps.target.outputs.task }} --no-daemon --stacktrace
+          mkdir -p dist
+          cp "${{ steps.target.outputs.apk_src }}" "dist/${{ steps.target.outputs.apk_name }}"
+          ls -lh "dist/${{ steps.target.outputs.apk_name }}"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VelaNav-Android-APK
+          path: android-companion/dist/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release (on tag push or manual opt-in)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: VelaNav Android (${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build-{0}', github.run_number) }})
+          files: android-companion/dist/*.apk
+          generate_release_notes: true
