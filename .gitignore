@@ -1,0 +1,22 @@
+# Signing keys & local secrets
+*.jks
+*.p12
+*.pem
+android-companion/keystore.properties
+android-companion/local.properties
+
+# Android / Gradle build outputs
+android-companion/.gradle/
+android-companion/build/
+android-companion/app/build/
+android-companion/.idea/
+*.iml
+
+# Xiaomi Vela QuickApp build outputs
+watch-quickapp/node_modules/
+watch-quickapp/build/
+watch-quickapp/dist/
+
+# OS files
+.DS_Store
+Thumbs.db

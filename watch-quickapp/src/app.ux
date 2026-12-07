@@ -1,0 +1,14 @@
+<script>
+import bridge from './common/bridge'
+
+export default {
+  onCreate() {
+    console.info('[VelaNav] App onCreate')
+    bridge.init()
+  },
+  onDestroy() {
+    console.info('[VelaNav] App onDestroy')
+    bridge.destroy()
+  }
+}
+</script>

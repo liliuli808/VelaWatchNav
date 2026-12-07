@@ -1,0 +1,782 @@
+<template>
+  <div
+    class="root"
+    style="padding-left: {{ burnShiftX }}px; padding-top: {{ 32 + burnShiftY }}px;"
+    onclick="onUserTouch"
+  >
+    <!-- 顶栏 (高 48px) -->
+    <div class="top-bar">
+      <text class="eta-text {{ isDimmed ? 'dim-muted' : '' }}">{{ etaSummary }}</text>
+      <div
+        class="lock-btn {{ brightLock ? 'lock-on' : '' }}"
+        if="{{ !isDimmed }}"
+        onclick="toggleBrightLock"
+      >
+        <text class="lock-text">{{ brightLock ? '高亮锁' : '省电' }}</text>
+      </div>
+    </div>
+
+    <!-- 偏航重算提示条 -->
+    <div class="yaw-banner" if="{{ isYaw }}">
+      <text class="yaw-text">偏航 · 正在重新算路...</text>
+    </div>
+
+    <!-- 中部 Swiper (高 340px): Slide 0 HUD 主屏 / Slide 1 Canvas 轨迹副屏 -->
+    <swiper
+      class="main-swiper"
+      index="{{ currentTab }}"
+      indicator="{{ !isDimmed }}"
+      loop="false"
+      onchange="onSwiperChange"
+    >
+      <!-- Slide 0: HUD 转向诱导主视图 -->
+      <div class="hud-page">
+        <div class="hud-top">
+          <image class="turn-icon" src="{{ iconSrc }}"></image>
+          <div class="dist-box">
+            <text class="dist-num {{ isDimmed ? 'dist-num-dim' : '' }}">{{ segDistValue }}</text>
+            <text class="dist-unit">{{ segDistUnit }}</text>
+          </div>
+        </div>
+        <div class="road-box">
+          <text class="road-prefix" if="{{ !isDimmed }}">进入</text>
+          <text class="road-name {{ isDimmed ? 'road-dim' : '' }}">{{ nextRoad }}</text>
+        </div>
+        <text class="mode-foot" if="{{ !isDimmed }}">{{ modeFootText }}</text>
+      </div>
+
+      <!-- Slide 1: Canvas 2D 车头朝上矢量轨迹副视图 -->
+      <div class="canvas-page">
+        <canvas id="routeCanvas" class="route-canvas"></canvas>
+        <!-- 顶部悬浮简版转向条 -->
+        <div class="float-bar">
+          <text class="float-text">{{ miniArrow }} {{ segDistValue }}{{ segDistUnit }} {{ nextRoad }}</text>
+        </div>
+        <!-- 右上角指北针小标 -->
+        <div class="compass-pill">
+          <text class="compass-text">N {{ heading }}°</text>
+        </div>
+      </div>
+    </swiper>
+
+    <!-- 底栏 (高 62px，暗屏巡航态隐藏) -->
+    <div class="bottom-bar" if="{{ !isDimmed }}">
+      <div class="mute-btn {{ isMuted ? 'mute-active' : '' }}" onclick="toggleMute">
+        <text class="btn-text">{{ isMuted ? '已静音' : '震动开' }}</text>
+      </div>
+      <div
+        class="stop-btn {{ confirmStop ? 'stop-confirm' : '' }}"
+        onclick="onTapStop"
+        onlongpress="executeStopNav"
+      >
+        <text class="stop-text">{{ confirmStop ? '再点结束' : '结束' }}</text>
+      </div>
+    </div>
+
+    <!-- 到达目的地庆祝卡片 -->
+    <div class="arrived-overlay" if="{{ arrived }}" onclick="exitToHome">
+      <div class="arrived-card">
+        <image class="arrived-icon" src="/common/icons/ic_destination.png"></image>
+        <text class="arrived-title">已抵达目的地</text>
+        <text class="arrived-sub">点击返回首页</text>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+import router from '@system.router'
+import brightness from '@system.brightness'
+import bridge from '../../common/bridge'
+import navVibrator from '../../common/vibrator'
+
+const ICON_MAP = {
+  0: '/common/icons/ic_yaw.png',
+  2: '/common/icons/ic_left.png',
+  3: '/common/icons/ic_right.png',
+  4: '/common/icons/ic_left_front.png',
+  5: '/common/icons/ic_right_front.png',
+  6: '/common/icons/ic_left_back.png',
+  7: '/common/icons/ic_right_back.png',
+  8: '/common/icons/ic_uturn.png',
+  9: '/common/icons/ic_straight.png',
+  11: '/common/icons/ic_roundabout.png',
+  12: '/common/icons/ic_roundabout_out.png',
+  15: '/common/icons/ic_destination.png'
+}
+
+const ARROW_CHAR = {
+  0: '↻',
+  2: '↰',
+  3: '↱',
+  4: '↖',
+  5: '↗',
+  6: '↙',
+  7: '↘',
+  8: '↶',
+  9: '↑',
+  11: '⟳',
+  12: '↗',
+  15: '⚑'
+}
+
+export default {
+  private: {
+    currentTab: 0,
+    navMode: 'ride',
+    iconCode: 9,
+    segDist: 0,
+    nextRoad: '等待手机导航信号',
+    remDist: 0,
+    remTime: 0,
+    heading: 0,
+    offsetX: 0,
+    offsetY: 0,
+    windowPts: [],
+    isYaw: false,
+    arrived: false,
+
+    // 省电与防烧屏状态机
+    brightLock: false,
+    isDimmed: false,
+    isMuted: false,
+    confirmStop: false,
+    savedBrightness: 160,
+    burnShiftX: 0,
+    burnShiftY: 0,
+
+    // 内部计时器
+    lastActiveTs: 0,
+    dimCheckTimer: null,
+    burnShiftTimer: null,
+    confirmStopTimer: null
+  },
+
+  computed: {
+    isCanvasTab() {
+      return this.currentTab === 1
+    },
+    iconSrc() {
+      if (this.isYaw) return ICON_MAP[0]
+      return ICON_MAP[this.iconCode] || ICON_MAP[9]
+    },
+    miniArrow() {
+      if (this.isYaw) return '↻'
+      return ARROW_CHAR[this.iconCode] || '↑'
+    },
+    segDistValue() {
+      if (this.segDist >= 1000) {
+        return (this.segDist / 1000).toFixed(1)
+      }
+      return String(Math.max(0, Math.round(this.segDist)))
+    },
+    segDistUnit() {
+      return this.segDist >= 1000 ? 'km' : 'm'
+    },
+    etaSummary() {
+      if (this.remDist <= 0 && this.remTime <= 0) return '导航待命中'
+      const mins = Math.max(1, Math.round(this.remTime / 60))
+      const km = this.remDist >= 1000
+        ? (this.remDist / 1000).toFixed(1) + 'km'
+        : Math.round(this.remDist) + 'm'
+      return mins + '分 · ' + km
+    },
+    modeFootText() {
+      const m = this.navMode === 'walk' ? '步行' : (this.navMode === 'ebike' ? '电动车' : '骑行')
+      return m + ' · 左滑看轨迹'
+    }
+  },
+
+  onInit() {
+    this._onMessage = (msg) => {
+      if (!msg || !msg.t) return
+      if (msg.t === 'ROUTE_WIN' && Array.isArray(msg.pts)) {
+        this.windowPts = msg.pts
+        this.offsetX = 0
+        this.offsetY = 0
+        this.drawRouteCanvas()
+      } else if (msg.t === 'NAV_TICK') {
+        this.applyNavTick(msg)
+      } else if (msg.t === 'NAV_END') {
+        this.handleNavEnd(msg)
+      }
+    }
+  },
+
+  onShow() {
+    bridge.init()
+    navVibrator.reset()
+    this.lastActiveTs = Date.now()
+
+    this.enableKeepScreenOn()
+    bridge.onMessage(this._onMessage)
+
+    // 恢复最近快照（中途亮屏或 launchWearApp 拉起时立即渲染）
+    if (bridge.lastRouteWin && Array.isArray(bridge.lastRouteWin.pts)) {
+      this.windowPts = bridge.lastRouteWin.pts
+    }
+    if (bridge.lastNavTick) {
+      this.applyNavTick(bridge.lastNavTick)
+    }
+    bridge.sendPing()
+    this.startCruiseDimWatcher()
+  },
+
+  onHide() {
+    bridge.offMessage(this._onMessage)
+    this.stopAllTimers()
+    this.restoreScreenState()
+  },
+
+  onDestroy() {
+    bridge.offMessage(this._onMessage)
+    this.stopAllTimers()
+    this.restoreScreenState()
+  },
+
+  enableKeepScreenOn() {
+    try {
+      brightness.getValue({
+        success: (res) => {
+          if (res && typeof res.value === 'number' && res.value > 20) {
+            this.savedBrightness = res.value
+          }
+        }
+      })
+      brightness.setKeepScreenOn({ keepScreenOn: true })
+    } catch (e) {
+      console.warn('[Nav] setKeepScreenOn error:', e)
+    }
+  },
+
+  restoreScreenState() {
+    try {
+      brightness.setKeepScreenOn({ keepScreenOn: false })
+      brightness.setValue({ value: this.savedBrightness || 160 })
+    } catch (e) {}
+    this.isDimmed = false
+    this.burnShiftX = 0
+    this.burnShiftY = 0
+  },
+
+  applyNavTick(tick) {
+    this.arrived = false
+    this.navMode = tick.m || 'ride'
+    this.iconCode = Number(tick.ic || 9)
+    this.segDist = Number(tick.sd || 0)
+    this.nextRoad = tick.nr || '沿当前道路前行'
+    this.remDist = Number(tick.rd || 0)
+    this.remTime = Number(tick.rt || 0)
+    this.heading = Number(tick.hd || 0)
+    this.offsetX = Number(tick.ox || 0)
+    this.offsetY = Number(tick.oy || 0)
+    this.isYaw = tick.yaw === 1
+
+    const inWarningZone = navVibrator.evaluateTick(tick)
+    if (inWarningZone || this.isYaw) {
+      this.wakeFromDim()
+    }
+
+    this.drawRouteCanvas()
+  },
+
+  handleNavEnd(msg) {
+    if (msg && msg.arr === 1) {
+      this.wakeFromDim()
+      this.arrived = true
+      navVibrator.triggerArrival()
+    } else {
+      this.exitToHome()
+    }
+  },
+
+  onSwiperChange(e) {
+    this.currentTab = e && typeof e.index === 'number' ? e.index : 0
+    this.wakeFromDim()
+    if (this.currentTab === 1) {
+      setTimeout(() => this.drawRouteCanvas(), 60)
+    }
+  },
+
+  onUserTouch() {
+    this.wakeFromDim()
+  },
+
+  toggleBrightLock() {
+    this.brightLock = !this.brightLock
+    this.wakeFromDim()
+  },
+
+  toggleMute() {
+    this.isMuted = !this.isMuted
+    navVibrator.setMuted(this.isMuted)
+    this.wakeFromDim()
+  },
+
+  onTapStop() {
+    this.wakeFromDim()
+    if (this.confirmStop) {
+      this.executeStopNav()
+      return
+    }
+    this.confirmStop = true
+    if (this.confirmStopTimer) clearTimeout(this.confirmStopTimer)
+    this.confirmStopTimer = setTimeout(() => {
+      this.confirmStop = false
+    }, 2500)
+  },
+
+  executeStopNav() {
+    if (this.confirmStopTimer) {
+      clearTimeout(this.confirmStopTimer)
+      this.confirmStopTimer = null
+    }
+    this.confirmStop = false
+    bridge.sendStopNav()
+    this.exitToHome()
+  },
+
+  exitToHome() {
+    this.restoreScreenState()
+    router.back()
+  },
+
+  // --- 智能巡航伪 AOD 与防烧屏状态机 ---
+  startCruiseDimWatcher() {
+    this.stopAllTimers()
+    this.dimCheckTimer = setInterval(() => {
+      if (this.brightLock || this.isDimmed || this.arrived || this.isYaw) return
+      const idleMs = Date.now() - this.lastActiveTs
+      const th = navVibrator.getThresholds(this.navMode)
+      const safeDistance = this.segDist > th.approach + 20 || this.iconCode === 9
+      if (idleMs >= 8000 && safeDistance) {
+        this.enterCruiseDim()
+      }
+    }, 1000)
+  },
+
+  enterCruiseDim() {
+    this.isDimmed = true
+    try {
+      brightness.setValue({ value: 15 })
+    } catch (e) {}
+    if (!this.burnShiftTimer) {
+      this.burnShiftTimer = setInterval(() => {
+        if (!this.isDimmed) return
+        // 每 60s 随机微移 ±3px 防 AMOLED 烧屏
+        this.burnShiftX = Math.floor(Math.random() * 7) - 3
+        this.burnShiftY = Math.floor(Math.random() * 7) - 3
+      }, 60000)
+    }
+  },
+
+  wakeFromDim() {
+    this.lastActiveTs = Date.now()
+    if (!this.isDimmed) return
+    this.isDimmed = false
+    this.burnShiftX = 0
+    this.burnShiftY = 0
+    try {
+      brightness.setValue({ value: this.savedBrightness || 180 })
+    } catch (e) {}
+    if (this.isCanvasTab) {
+      this.drawRouteCanvas()
+    }
+  },
+
+  stopAllTimers() {
+    if (this.dimCheckTimer) {
+      clearInterval(this.dimCheckTimer)
+      this.dimCheckTimer = null
+    }
+    if (this.burnShiftTimer) {
+      clearInterval(this.burnShiftTimer)
+      this.burnShiftTimer = null
+    }
+    if (this.confirmStopTimer) {
+      clearTimeout(this.confirmStopTimer)
+      this.confirmStopTimer = null
+    }
+  },
+
+  // --- Canvas 2D 零三角函数车头朝上矢量轨迹渲染 ---
+  drawRouteCanvas() {
+    if (!this.isCanvasTab || this.isDimmed) return
+    const canvas = this.$element('routeCanvas')
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    const W = 390
+    const H = 340
+    const anchorX = 195
+    const anchorY = 250
+    const scale = this.navMode === 'walk' ? 1.6 : 0.9
+
+    ctx.clearRect(0, 0, W, H)
+
+    // 绘制淡网格参考圈（前方 50m / 150m 视野参考）
+    ctx.save()
+    ctx.strokeStyle = '#162028'
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.arc(anchorX, anchorY, 80, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(anchorX, anchorY, 160, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.restore()
+
+    // 旋转坐标系并绘制滑动窗口道路轨迹
+    ctx.save()
+    ctx.translate(anchorX, anchorY)
+    ctx.rotate((this.heading * Math.PI) / 180)
+
+    const pts = this.windowPts
+    if (pts && pts.length > 1) {
+      // 外发光描边
+      ctx.beginPath()
+      ctx.lineWidth = 18
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.strokeStyle = 'rgba(0, 230, 118, 0.22)'
+      for (let i = 0; i < pts.length; i++) {
+        const px = (pts[i][0] - this.offsetX) * scale
+        const py = -(pts[i][1] - this.offsetY) * scale
+        if (i === 0) ctx.moveTo(px, py)
+        else ctx.lineTo(px, py)
+      }
+      ctx.stroke()
+
+      // 核心高亮道路线
+      ctx.beginPath()
+      ctx.lineWidth = 12
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.strokeStyle = '#00E676'
+      for (let i = 0; i < pts.length; i++) {
+        const px = (pts[i][0] - this.offsetX) * scale
+        const py = -(pts[i][1] - this.offsetY) * scale
+        if (i === 0) ctx.moveTo(px, py)
+        else ctx.lineTo(px, py)
+      }
+      ctx.stroke()
+    }
+    ctx.restore()
+
+    // 固定锚点 (195, 250) 绘制朝上的自车定位三角标
+    this.drawFixedCursor(ctx, anchorX, anchorY)
+  },
+
+  drawFixedCursor(ctx, cx, cy) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.moveTo(cx, cy - 22)
+    ctx.lineTo(cx + 16, cy + 14)
+    ctx.lineTo(cx, cy + 6)
+    ctx.lineTo(cx - 16, cy + 14)
+    ctx.closePath()
+    ctx.fillStyle = '#00E5FF'
+    ctx.fill()
+    ctx.lineWidth = 3
+    ctx.strokeStyle = '#FFFFFF'
+    ctx.stroke()
+    ctx.restore()
+  }
+}
+</script>
+
+<style>
+.root {
+  width: 390px;
+  height: 100%;
+  flex-direction: column;
+  background-color: #000000;
+  padding-bottom: 32px;
+}
+
+.top-bar {
+  width: 390px;
+  height: 48px;
+  padding-left: 24px;
+  padding-right: 24px;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.eta-text {
+  font-size: 24px;
+  color: #cfd8dc;
+  font-weight: bold;
+}
+
+.dim-muted {
+  color: #4f6358;
+}
+
+.lock-btn {
+  padding-left: 14px;
+  padding-right: 14px;
+  height: 36px;
+  border-radius: 18px;
+  background-color: #1c242b;
+  justify-content: center;
+  align-items: center;
+}
+
+.lock-on {
+  background-color: #0e3a24;
+  border: 2px solid #00e676;
+}
+
+.lock-text {
+  font-size: 20px;
+  color: #ffffff;
+  font-weight: bold;
+}
+
+.yaw-banner {
+  width: 350px;
+  height: 38px;
+  margin-left: 20px;
+  border-radius: 12px;
+  background-color: #3d2c00;
+  border: 2px solid #ffc107;
+  justify-content: center;
+  align-items: center;
+}
+
+.yaw-text {
+  font-size: 20px;
+  color: #ffc107;
+  font-weight: bold;
+}
+
+.main-swiper {
+  width: 390px;
+  height: 340px;
+  indicator-color: #37474f;
+  indicator-selected-color: #00e676;
+}
+
+.hud-page {
+  width: 390px;
+  height: 340px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding-left: 22px;
+  padding-right: 22px;
+}
+
+.hud-top {
+  width: 100%;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.turn-icon {
+  width: 110px;
+  height: 110px;
+  margin-right: 18px;
+}
+
+.dist-box {
+  flex-direction: row;
+  align-items: flex-end;
+}
+
+.dist-num {
+  font-size: 72px;
+  color: #ffffff;
+  font-weight: bold;
+}
+
+.dist-num-dim {
+  color: #00e676;
+}
+
+.dist-unit {
+  font-size: 32px;
+  color: #00e676;
+  font-weight: bold;
+  margin-left: 6px;
+  margin-bottom: 10px;
+}
+
+.road-box {
+  width: 100%;
+  margin-top: 22px;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+}
+
+.road-prefix {
+  font-size: 26px;
+  color: #78909c;
+  margin-right: 8px;
+}
+
+.road-name {
+  font-size: 36px;
+  color: #ffffff;
+  font-weight: bold;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.road-dim {
+  color: #00b85c;
+}
+
+.mode-foot {
+  font-size: 20px;
+  color: #607d8b;
+  margin-top: 16px;
+}
+
+.canvas-page {
+  width: 390px;
+  height: 340px;
+  position: relative;
+  background-color: #05080a;
+}
+
+.route-canvas {
+  width: 390px;
+  height: 340px;
+}
+
+.float-bar {
+  position: absolute;
+  top: 10px;
+  left: 16px;
+  max-width: 245px;
+  padding-left: 12px;
+  padding-right: 12px;
+  height: 40px;
+  border-radius: 14px;
+  background-color: rgba(15, 22, 28, 0.88);
+  border: 1px solid #00e676;
+  justify-content: center;
+}
+
+.float-text {
+  font-size: 22px;
+  color: #ffffff;
+  font-weight: bold;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.compass-pill {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  padding-left: 10px;
+  padding-right: 10px;
+  height: 40px;
+  border-radius: 14px;
+  background-color: rgba(15, 22, 28, 0.88);
+  justify-content: center;
+  align-items: center;
+}
+
+.compass-text {
+  font-size: 18px;
+  color: #00e5ff;
+  font-weight: bold;
+}
+
+.bottom-bar {
+  width: 390px;
+  height: 62px;
+  padding-left: 24px;
+  padding-right: 24px;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.mute-btn {
+  width: 148px;
+  height: 52px;
+  border-radius: 26px;
+  background-color: #1c242b;
+  justify-content: center;
+  align-items: center;
+}
+
+.mute-active {
+  background-color: #37474f;
+  border: 2px solid #90a4ae;
+}
+
+.btn-text {
+  font-size: 22px;
+  color: #ffffff;
+  font-weight: bold;
+}
+
+.stop-btn {
+  width: 168px;
+  height: 52px;
+  border-radius: 26px;
+  background-color: #b71c1c;
+  justify-content: center;
+  align-items: center;
+}
+
+.stop-confirm {
+  background-color: #ff1744;
+  border: 2px solid #ffffff;
+}
+
+.stop-text {
+  font-size: 24px;
+  color: #ffffff;
+  font-weight: bold;
+}
+
+.arrived-overlay {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 390px;
+  height: 100%;
+  background-color: rgba(0, 0, 0, 0.9);
+  justify-content: center;
+  align-items: center;
+}
+
+.arrived-card {
+  width: 310px;
+  padding: 28px;
+  border-radius: 28px;
+  background-color: #10241a;
+  border: 2px solid #00e676;
+  flex-direction: column;
+  align-items: center;
+}
+
+.arrived-icon {
+  width: 96px;
+  height: 96px;
+}
+
+.arrived-title {
+  font-size: 30px;
+  color: #00e676;
+  font-weight: bold;
+  margin-top: 16px;
+}
+
+.arrived-sub {
+  font-size: 22px;
+  color: #b0bec5;
+  margin-top: 12px;
+}
+</style>
