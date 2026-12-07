@@ -44,7 +44,8 @@ data class PoiCandidate(
     val title: String,
     val snippet: String,
     val lat: Double,
-    val lng: Double
+    val lng: Double,
+    val distanceMeters: Int? = null
 )
 
 data class NavTickPayload(
@@ -118,6 +119,17 @@ data class WatchConnectionState(
     val statusDetail: String = "请确认小米运动健康已连接 Redmi Watch"
 )
 
+/** 高德定位客户端返回的当前定位结果 */
+data class LocationFix(
+    val lat: Double,
+    val lng: Double,
+    val accuracy: Float,
+    val city: String,
+    val district: String,
+    val isMock: Boolean,
+    val timestamp: Long
+)
+
 data class NavServiceState(
     val watchState: WatchConnectionState = WatchConnectionState(),
     val isNavigating: Boolean = false,
@@ -126,5 +138,7 @@ data class NavServiceState(
     val emulatorMode: Boolean = false,
     val lastTick: NavTickPayload? = null,
     val windowPointCount: Int = 0,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val locationFix: LocationFix? = null,
+    val locationError: String? = null
 )

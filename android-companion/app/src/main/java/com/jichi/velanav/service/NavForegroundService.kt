@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import com.jichi.velanav.MainActivity
 import com.jichi.velanav.data.FavoriteRepository
 import com.jichi.velanav.model.FavoritePlace
+import com.jichi.velanav.model.LocationFix
 import com.jichi.velanav.model.NavMode
 import com.jichi.velanav.model.NavServiceState
 import com.jichi.velanav.model.NavTickPayload
@@ -22,6 +23,7 @@ import com.jichi.velanav.model.RouteWindowPayload
 import com.jichi.velanav.nav.AMapNaviController
 import com.jichi.velanav.nav.GeoPoint
 import com.jichi.velanav.nav.HeadingFusion
+import com.jichi.velanav.nav.LocationProvider
 import com.jichi.velanav.nav.RouteProjector
 import com.jichi.velanav.wear.VelaWearBridge
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +55,7 @@ class NavForegroundService : Service(),
     private lateinit var routeProjector: RouteProjector
     private lateinit var naviController: AMapNaviController
     private lateinit var wearBridge: VelaWearBridge
+    private lateinit var locationProvider: LocationProvider
 
     private val _uiState = MutableStateFlow(NavServiceState())
     val uiState: StateFlow<NavServiceState> = _uiState.asStateFlow()
@@ -74,6 +77,19 @@ class NavForegroundService : Service(),
             }
         }
 
+        locationProvider = LocationProvider(this).also { provider ->
+            provider.setListener(object : LocationProvider.Listener {
+                override fun onFix(fix: LocationFix) {
+                    _uiState.update { it.copy(locationFix = fix, locationError = null) }
+                }
+
+                override fun onError(message: String) {
+                    _uiState.update { it.copy(locationError = message) }
+                }
+            })
+            provider.start()
+        }
+
         wearBridge.connectAndListen()
     }
 
@@ -85,6 +101,7 @@ class NavForegroundService : Service(),
 
     override fun onDestroy() {
         naviController.release()
+        locationProvider.release()
         wearBridge.disconnect()
         serviceScope.cancel()
         super.onDestroy()
@@ -115,6 +132,21 @@ class NavForegroundService : Service(),
         mode: NavMode
     ) {
         val emulator = _uiState.value.emulatorMode
+        val fix = locationProvider.fix.value
+
+        // 真实模式下必须有定位结果作为起点，否则高德算路会因无起点直接失败
+        if (!emulator && fix == null) {
+            _uiState.update {
+                it.copy(lastError = "尚未获取到当前位置，请等待定位成功（或打开“室内模拟导航”）")
+            }
+            return
+        }
+
+        // 起点优先用真实定位；仅在完全没有定位时才用“终点附近”的兜底起点。
+        // 之前模拟模式固定用北京中关村，若目的地在外地（如长沙）会直接算路失败 errorCode=20。
+        val start = fix?.let { GeoPoint(it.lat, it.lng) }
+            ?: GeoPoint(destLat - 0.012, destLng - 0.012)
+
         _uiState.update {
             it.copy(
                 isNavigating = true,
@@ -124,12 +156,9 @@ class NavForegroundService : Service(),
             )
         }
         updateNotification("正在导航至 $destName (${mode.label})")
-        wearBridge.launchWatchPage("/pages/nav")
 
-        // 模拟模式下提供默认起点（中关村）便于室内无 GPS 时直接联调
-        val demoStart = if (emulator) GeoPoint(39.980810, 116.305970) else null
         naviController.startNavigation(
-            start = demoStart,
+            start = start,
             dest = GeoPoint(destLat, destLng),
             mode = mode,
             emulator = emulator
@@ -213,7 +242,21 @@ class NavForegroundService : Service(),
     }
 
     override fun onError(message: String) {
-        _uiState.update { it.copy(lastError = message) }
+        val wasNavigating = _uiState.value.isNavigating
+        naviController.stopNavigation()
+        _uiState.update {
+            it.copy(
+                lastError = message,
+                isNavigating = false,
+                lastTick = null,
+                windowPointCount = 0
+            )
+        }
+        if (wasNavigating) {
+            // 算路失败时手表可能已被拉到导航页，通知它退回首页，避免停在“规划中”
+            wearBridge.sendJson(ProtocolCodec.buildNavEnd(arrived = false))
+        }
+        updateNotification("VelaNav 蓝牙桥接待命中")
     }
 
     private fun createNotificationChannel() {

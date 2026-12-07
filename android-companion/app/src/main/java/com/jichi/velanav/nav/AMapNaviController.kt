@@ -165,8 +165,14 @@ class AMapNaviController(
     }
 
     override fun onCalculateRouteFailure(calcRouteResult: AMapCalcRouteResult?) {
-        val code = calcRouteResult?.errorCode ?: -1
-        listener.onError("高德算路失败 (errorCode=$code)")
+        listener.onError(routeFailureMessage(calcRouteResult?.errorCode ?: -1))
+    }
+
+    /** 将高德算路错误码转成可操作的中文提示（20 最常见：起终点过远/超出该出行方式范围） */
+    private fun routeFailureMessage(code: Int): String = when (code) {
+        20 -> "算路失败 (20)：起终点距离过远，或超出该出行方式的支持范围"
+        2 -> "算路失败 (2)：网络异常，请检查网络后重试"
+        else -> "算路失败 ($code)，请稍后重试或更换目的地"
     }
 
     override fun onLocationChange(location: AMapNaviLocation?) {
@@ -262,7 +268,7 @@ class AMapNaviController(
     override fun onGetNavigationText(type: Int, text: String?) = Unit
     override fun onGetNavigationText(s: String?) = Unit
     override fun onEndEmulatorNavi() { onArriveDestination() }
-    override fun onCalculateRouteFailure(errorInfo: Int) { listener.onError("算路失败 ($errorInfo)") }
+    override fun onCalculateRouteFailure(errorInfo: Int) { listener.onError(routeFailureMessage(errorInfo)) }
     override fun onReCalculateRouteForTrafficJam() = Unit
     override fun onArrivedWayPoint(wayID: Int) = Unit
     override fun onGpsOpenStatus(enabled: Boolean) = Unit

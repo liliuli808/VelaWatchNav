@@ -25,7 +25,6 @@
     <swiper
       class="main-swiper"
       index="{{ currentTab }}"
-      indicator="{{ !isDimmed }}"
       loop="false"
       onchange="onSwiperChange"
     >
@@ -45,9 +44,15 @@
         <text class="mode-foot" if="{{ !isDimmed }}">{{ modeFootText }}</text>
       </div>
 
-      <!-- Slide 1: Canvas 2D 车头朝上矢量轨迹副视图 -->
+      <!-- Slide 1: DOM 矢量轨迹副视图（Redmi Watch 4 固件不支持 canvas，改用 div 线段+transform） -->
       <div class="canvas-page">
-        <canvas id="routeCanvas" class="route-canvas"></canvas>
+        <div class="range-ring"></div>
+        <div
+          class="route-seg"
+          for="{{ routeSegs }}"
+          style="left: {{ $item.l }}px; top: {{ $item.t }}px; width: {{ $item.w }}px; transform: rotate({{ $item.a }}deg);"
+        ></div>
+        <div class="self-dot"></div>
         <!-- 顶部悬浮简版转向条 -->
         <div class="float-bar">
           <text class="float-text">{{ miniArrow }} {{ segDistValue }}{{ segDistUnit }} {{ nextRoad }}</text>
@@ -130,9 +135,7 @@ export default {
     remDist: 0,
     remTime: 0,
     heading: 0,
-    offsetX: 0,
-    offsetY: 0,
-    windowPts: [],
+    routeSegs: [],
     isYaw: false,
     arrived: false,
 
@@ -188,13 +191,21 @@ export default {
   },
 
   onInit() {
+    // 画布相关数据不放进 private，避免 1Hz 心跳触发视图层重绘
+    this._windowPts = []
+    this._heading = 0
+    this._offsetX = 0
+    this._offsetY = 0
+    // swiper 动画期间暂停画布绘制，避免拖动大位图导致掉帧
+    this._suppressDrawUntil = 0
+
     this._onMessage = (msg) => {
       if (!msg || !msg.t) return
       if (msg.t === 'ROUTE_WIN' && Array.isArray(msg.pts)) {
-        this.windowPts = msg.pts
-        this.offsetX = 0
-        this.offsetY = 0
-        this.drawRouteCanvas()
+        this._windowPts = msg.pts
+        this._offsetX = 0
+        this._offsetY = 0
+        this.updateRouteLayer()
       } else if (msg.t === 'NAV_TICK') {
         this.applyNavTick(msg)
       } else if (msg.t === 'NAV_END') {
@@ -213,7 +224,7 @@ export default {
 
     // 恢复最近快照（中途亮屏或 launchWearApp 拉起时立即渲染）
     if (bridge.lastRouteWin && Array.isArray(bridge.lastRouteWin.pts)) {
-      this.windowPts = bridge.lastRouteWin.pts
+      this._windowPts = bridge.lastRouteWin.pts
     }
     if (bridge.lastNavTick) {
       this.applyNavTick(bridge.lastNavTick)
@@ -260,24 +271,39 @@ export default {
   },
 
   applyNavTick(tick) {
-    this.arrived = false
-    this.navMode = tick.m || 'ride'
-    this.iconCode = Number(tick.ic || 9)
-    this.segDist = Number(tick.sd || 0)
-    this.nextRoad = tick.nr || '沿当前道路前行'
-    this.remDist = Number(tick.rd || 0)
-    this.remTime = Number(tick.rt || 0)
-    this.heading = Number(tick.hd || 0)
-    this.offsetX = Number(tick.ox || 0)
-    this.offsetY = Number(tick.oy || 0)
-    this.isYaw = tick.yaw === 1
+    if (this.arrived) this.arrived = false
+    const navMode = tick.m || 'ride'
+    const iconCode = Number(tick.ic || 9)
+    const segDist = Number(tick.sd || 0)
+    const nextRoad = tick.nr || '沿当前道路前行'
+    const remDist = Number(tick.rd || 0)
+    const remTime = Number(tick.rt || 0)
+    const heading = Number(tick.hd || 0)
+    const isYaw = tick.yaw === 1
+
+    // 仅在数值真正变化时写响应式字段，减少手表端无谓重绘
+    if (this.navMode !== navMode) this.navMode = navMode
+    if (this.iconCode !== iconCode) this.iconCode = iconCode
+    if (this.segDist !== segDist) this.segDist = segDist
+    if (this.nextRoad !== nextRoad) this.nextRoad = nextRoad
+    if (this.remDist !== remDist) this.remDist = remDist
+    if (this.remTime !== remTime) this.remTime = remTime
+    if (this.isYaw !== isYaw) this.isYaw = isYaw
+
+    // 画布数据放内部字段；轨迹页不可见时不触碰视图
+    this._heading = heading
+    this._offsetX = Number(tick.ox || 0)
+    this._offsetY = Number(tick.oy || 0)
 
     const inWarningZone = navVibrator.evaluateTick(tick)
-    if (inWarningZone || this.isYaw) {
+    if (inWarningZone || isYaw) {
       this.wakeFromDim()
     }
 
-    this.drawRouteCanvas()
+    if (this.isCanvasTab) {
+      if (this.heading !== heading) this.heading = heading
+      this.updateRouteLayer()
+    }
   },
 
   handleNavEnd(msg) {
@@ -293,9 +319,18 @@ export default {
   onSwiperChange(e) {
     this.currentTab = e && typeof e.index === 'number' ? e.index : 0
     this.wakeFromDim()
+    // 左右滑动动画期间不更新轨迹层；切到 HUD 时清空，滑回来再补绘
+    this._suppressDrawUntil = Date.now() + 320
     if (this.currentTab === 1) {
-      setTimeout(() => this.drawRouteCanvas(), 60)
+      if (this.heading !== this._heading) this.heading = this._heading
+      setTimeout(() => this.updateRouteLayer(), 340)
+    } else {
+      this.clearRouteLayer()
     }
+  },
+
+  clearRouteLayer() {
+    if (this.routeSegs.length > 0) this.routeSegs = []
   },
 
   onUserTouch() {
@@ -380,7 +415,7 @@ export default {
       brightness.setValue({ value: this.savedBrightness || 180 })
     } catch (e) {}
     if (this.isCanvasTab) {
-      this.drawRouteCanvas()
+      this.updateRouteLayer()
     }
   },
 
@@ -399,89 +434,54 @@ export default {
     }
   },
 
-  // --- Canvas 2D 零三角函数车头朝上矢量轨迹渲染 ---
-  drawRouteCanvas() {
+  // --- DOM 矢量轨迹渲染（div 线段 + transform:rotate，兼容不支持 canvas 的固件） ---
+  updateRouteLayer() {
     if (!this.isCanvasTab || this.isDimmed) return
-    const canvas = this.$element('routeCanvas')
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
+    if (Date.now() < this._suppressDrawUntil) return
+    const pts = this._windowPts
+    if (!pts || pts.length < 2) {
+      this.clearRouteLayer()
+      return
+    }
 
-    const W = 390
-    const H = 340
     const anchorX = 195
     const anchorY = 250
     const scale = this.navMode === 'walk' ? 1.6 : 0.9
+    const rad = (this._heading * Math.PI) / 180
+    const cos = Math.cos(rad)
+    const sin = Math.sin(rad)
 
-    ctx.clearRect(0, 0, W, H)
-
-    // 绘制淡网格参考圈（前方 50m / 150m 视野参考）
-    ctx.save()
-    ctx.strokeStyle = '#162028'
-    ctx.lineWidth = 2
-    ctx.beginPath()
-    ctx.arc(anchorX, anchorY, 80, 0, Math.PI * 2)
-    ctx.stroke()
-    ctx.beginPath()
-    ctx.arc(anchorX, anchorY, 160, 0, Math.PI * 2)
-    ctx.stroke()
-    ctx.restore()
-
-    // 旋转坐标系并绘制滑动窗口道路轨迹
-    ctx.save()
-    ctx.translate(anchorX, anchorY)
-    ctx.rotate((this.heading * Math.PI) / 180)
-
-    const pts = this.windowPts
-    if (pts && pts.length > 1) {
-      // 外发光描边
-      ctx.beginPath()
-      ctx.lineWidth = 18
-      ctx.lineCap = 'round'
-      ctx.lineJoin = 'round'
-      ctx.strokeStyle = 'rgba(0, 230, 118, 0.22)'
-      for (let i = 0; i < pts.length; i++) {
-        const px = (pts[i][0] - this.offsetX) * scale
-        const py = -(pts[i][1] - this.offsetY) * scale
-        if (i === 0) ctx.moveTo(px, py)
-        else ctx.lineTo(px, py)
-      }
-      ctx.stroke()
-
-      // 核心高亮道路线
-      ctx.beginPath()
-      ctx.lineWidth = 12
-      ctx.lineCap = 'round'
-      ctx.lineJoin = 'round'
-      ctx.strokeStyle = '#00E676'
-      for (let i = 0; i < pts.length; i++) {
-        const px = (pts[i][0] - this.offsetX) * scale
-        const py = -(pts[i][1] - this.offsetY) * scale
-        if (i === 0) ctx.moveTo(px, py)
-        else ctx.lineTo(px, py)
-      }
-      ctx.stroke()
+    // 车头朝上：先把 ENU 米制坐标旋转到屏幕坐标
+    const screen = new Array(pts.length)
+    for (let i = 0; i < pts.length; i++) {
+      const dx = pts[i][0] - this._offsetX
+      const dy = pts[i][1] - this._offsetY
+      screen[i] = [
+        anchorX + (dx * cos - dy * sin) * scale,
+        anchorY + (-dx * sin - dy * cos) * scale
+      ]
     }
-    ctx.restore()
 
-    // 固定锚点 (195, 250) 绘制朝上的自车定位三角标
-    this.drawFixedCursor(ctx, anchorX, anchorY)
-  },
-
-  drawFixedCursor(ctx, cx, cy) {
-    ctx.save()
-    ctx.beginPath()
-    ctx.moveTo(cx, cy - 22)
-    ctx.lineTo(cx + 16, cy + 14)
-    ctx.lineTo(cx, cy + 6)
-    ctx.lineTo(cx - 16, cy + 14)
-    ctx.closePath()
-    ctx.fillStyle = '#00E5FF'
-    ctx.fill()
-    ctx.lineWidth = 3
-    ctx.strokeStyle = '#FFFFFF'
-    ctx.stroke()
-    ctx.restore()
+    // 相邻点生成一条带角度的线段（绕自身中心旋转）
+    const segs = []
+    for (let i = 1; i < screen.length; i++) {
+      const x1 = screen[i - 1][0]
+      const y1 = screen[i - 1][1]
+      const x2 = screen[i][0]
+      const y2 = screen[i][1]
+      const dx = x2 - x1
+      const dy = y2 - y1
+      const len = Math.sqrt(dx * dx + dy * dy)
+      if (len < 1.5) continue
+      const angle = (Math.atan2(dy, dx) * 180) / Math.PI
+      segs.push({
+        l: Math.round((x1 + x2) / 2 - len / 2),
+        t: Math.round((y1 + y2) / 2 - 6),
+        w: Math.round(len),
+        a: Math.round(angle * 10) / 10
+      })
+    }
+    this.routeSegs = segs
   }
 }
 </script>
@@ -556,8 +556,6 @@ export default {
 .main-swiper {
   width: 390px;
   height: 340px;
-  indicator-color: #37474f;
-  indicator-selected-color: #00e676;
 }
 
 .hud-page {
@@ -568,6 +566,7 @@ export default {
   align-items: center;
   padding-left: 22px;
   padding-right: 22px;
+  background-color: #000000;
 }
 
 .hud-top {
@@ -645,9 +644,33 @@ export default {
   background-color: #05080a;
 }
 
-.route-canvas {
-  width: 390px;
-  height: 340px;
+.range-ring {
+  position: absolute;
+  left: 115px;
+  top: 170px;
+  width: 160px;
+  height: 160px;
+  border-radius: 80px;
+  border: 2px solid #162028;
+}
+
+.route-seg {
+  position: absolute;
+  height: 12px;
+  border-radius: 6px;
+  background-color: #00E676;
+  transform-origin: 50% 50%;
+}
+
+.self-dot {
+  position: absolute;
+  left: 181px;
+  top: 236px;
+  width: 28px;
+  height: 28px;
+  border-radius: 14px;
+  background-color: #00E5FF;
+  border: 3px solid #FFFFFF;
 }
 
 .float-bar {

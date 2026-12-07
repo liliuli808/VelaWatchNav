@@ -4,12 +4,12 @@
   "description": "Xiaomi Vela Bluetooth Navigation QuickApp for Redmi Watch 4/5",
   "private": true,
   "scripts": {
-    "build": "aiot-toolkit build",
-    "release": "aiot-toolkit release",
-    "watch": "aiot-toolkit watch",
-    "server": "aiot-toolkit server"
+    "build": "aiot build",
+    "release": "aiot release",
+    "watch": "aiot watch",
+    "start": "aiot start"
   },
   "devDependencies": {
-    "@aiot-toolkit/cli": "^1.0.0"
+    "aiot-toolkit": "^2.0.5"
   }
 }

@@ -2,6 +2,7 @@ package com.jichi.velanav.wear
 
 import android.content.Context
 import android.util.Log
+import com.jichi.velanav.BuildConfig
 import com.jichi.velanav.model.NavMode
 import com.jichi.velanav.model.ProtocolCodec
 import com.jichi.velanav.model.WatchConnectionState
@@ -9,6 +10,7 @@ import com.xiaomi.xms.wearable.Wearable
 import com.xiaomi.xms.wearable.auth.Permission
 import com.xiaomi.xms.wearable.message.OnMessageReceivedListener
 import com.xiaomi.xms.wearable.node.Node
+import com.xiaomi.xms.wearable.service.OnServiceConnectionListener
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,12 +35,34 @@ class VelaWearBridge(
     private val _connectionState = MutableStateFlow(WatchConnectionState())
     val connectionState: StateFlow<WatchConnectionState> = _connectionState.asStateFlow()
 
+    private val serviceApi by lazy { Wearable.getServiceApi(context.applicationContext) }
     private val nodeApi by lazy { Wearable.getNodeApi(context.applicationContext) }
     private val authApi by lazy { Wearable.getAuthApi(context.applicationContext) }
     private val messageApi by lazy { Wearable.getMessageApi(context.applicationContext) }
 
     @Volatile
     private var activeNodeId: String? = null
+
+    @Volatile
+    private var serviceListenerRegistered = false
+
+    private val serviceConnectionListener = object : OnServiceConnectionListener {
+        override fun onServiceConnected() {
+            Log.i(TAG, "WearableXmsService connected")
+            queryConnectedNodes()
+        }
+
+        override fun onServiceDisconnected() {
+            Log.w(TAG, "WearableXmsService disconnected")
+            activeNodeId = null
+            _connectionState.value = WatchConnectionState(
+                connected = false,
+                nodeId = null,
+                nodeName = "互联服务已断开",
+                statusDetail = "与小米运动健康互联服务断开，请点击重连"
+            )
+        }
+    }
 
     private val messageListener = OnMessageReceivedListener { nodeId, messageBytes ->
         val raw = try {
@@ -52,16 +76,59 @@ class VelaWearBridge(
 
     fun connectAndListen() {
         try {
+            if (!serviceListenerRegistered) {
+                serviceApi.registerServiceConnectionListener(serviceConnectionListener)
+                serviceListenerRegistered = true
+            }
+            serviceApi.serviceApiLevel
+                .addOnSuccessListener { level ->
+                    Log.i(TAG, "WearableXmsService apiLevel=$level")
+                }
+                .addOnFailureListener { e ->
+                    Log.w(TAG, "getServiceApiLevel failed: ${e.javaClass.simpleName}: ${e.message}", e)
+                }
+            queryConnectedNodes()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Wearable SDK init error", t)
+            _connectionState.value = WatchConnectionState(
+                connected = false,
+                statusDetail = "Wearable SDK 初始化失败：${t.javaClass.simpleName}: ${t.message}"
+            )
+        }
+    }
+
+    private fun queryConnectedNodes() {
+        try {
+            Log.i(TAG, "Calling nodeApi.getConnectedNodes()...")
             nodeApi.connectedNodes
                 .addOnSuccessListener { nodes: List<Node> ->
+                    Log.i(
+                        TAG,
+                        "getConnectedNodes success: count=${nodes.size}, items=${nodes.joinToString { "${it.id}(${it.name})" }}"
+                    )
                     val watch = nodes.firstOrNull()
                     if (watch == null) {
+                        // 调试回退：部分机型（如 lchz.watch.n65）的 product 未声明 thirdparty_app，
+                        // 小米运动健康不会返回节点，但节点 id 实际就是设备 did，可直接绑定。
+                        val fallback = BuildConfig.WEAR_NODE_ID
+                        if (fallback.isNotBlank()) {
+                            Log.w(TAG, "nodes empty, falling back to did=$fallback")
+                            activeNodeId = fallback
+                            _connectionState.value = WatchConnectionState(
+                                connected = true,
+                                nodeId = fallback,
+                                nodeName = "Redmi Watch (did)",
+                                statusDetail = "已连接 · 使用设备 did 节点 ($fallback)"
+                            )
+                            requestPermissionsAndRegister(fallback)
+                            return@addOnSuccessListener
+                        }
                         activeNodeId = null
                         _connectionState.value = WatchConnectionState(
                             connected = false,
                             nodeId = null,
                             nodeName = "未发现已连接手表",
-                            statusDetail = "请在「小米运动健康」中保持 Redmi Watch 连接"
+                            statusDetail = "小米运动健康返回空节点列表(0)。请确认已在小米运动健康中连接手表，且该型号/版本支持第三方互联"
                         )
                         return@addOnSuccessListener
                     }
@@ -71,22 +138,22 @@ class VelaWearBridge(
                         connected = true,
                         nodeId = watch.id,
                         nodeName = watch.name.ifBlank { "Redmi Watch" },
-                        statusDetail = "已连接 · 节点就绪"
+                        statusDetail = "已连接 · 节点就绪 (${watch.id})"
                     )
                     requestPermissionsAndRegister(watch.id)
                 }
                 .addOnFailureListener { e ->
-                    Log.e(TAG, "getConnectedNodes failed", e)
+                    Log.e(TAG, "getConnectedNodes failed: ${e.javaClass.name}: ${e.message}", e)
                     _connectionState.value = WatchConnectionState(
                         connected = false,
-                        statusDetail = "获取穿戴节点失败：${e.message}"
+                        statusDetail = "获取穿戴节点失败(${e.javaClass.simpleName})：${e.message}"
                     )
                 }
         } catch (t: Throwable) {
             Log.e(TAG, "Wearable SDK error", t)
             _connectionState.value = WatchConnectionState(
                 connected = false,
-                statusDetail = "Wearable SDK 未就绪：${t.message}"
+                statusDetail = "Wearable SDK 未就绪(${t.javaClass.simpleName})：${t.message}"
             )
         }
     }
@@ -190,10 +257,19 @@ class VelaWearBridge(
     }
 
     fun disconnect() {
-        val nodeId = activeNodeId ?: return
-        try {
-            messageApi.removeListener(nodeId)
-        } catch (_: Throwable) {
+        val nodeId = activeNodeId
+        if (nodeId != null) {
+            try {
+                messageApi.removeListener(nodeId)
+            } catch (_: Throwable) {
+            }
+        }
+        if (serviceListenerRegistered) {
+            try {
+                serviceApi.unregisterServiceConnectionListener(serviceConnectionListener)
+            } catch (_: Throwable) {
+            }
+            serviceListenerRegistered = false
         }
     }
 

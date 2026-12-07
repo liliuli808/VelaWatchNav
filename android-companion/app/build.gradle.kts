@@ -33,6 +33,8 @@ android {
 
         manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // 可选调试：小米运动健康不返回节点时，用设备 did 作为节点 id
+        buildConfigField("String", "WEAR_NODE_ID", "\"${localProps.getProperty("WEAR_NODE_ID", "")}\"")
     }
 
     signingConfigs {
@@ -86,7 +88,8 @@ dependencies {
 
     // 高德地图 Android 导航合包 SDK（含 3D 地图、定位、POI 搜索、步行/骑行/电动车导航）
     implementation("com.amap.api:navi-3dmap:10.0.700_3dmap10.0.700")
-    implementation("com.amap.api:search:9.7.2")
+    // 9.7.x 的 search 与 navi-3dmap 合包重复打包了 com.amap.apis.utils.core 类，9.5.0 是最后一个不冲突的版本
+    implementation("com.amap.api:search:9.5.0")
 
     // Jetpack Compose Material 3
     val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
