@@ -84,9 +84,9 @@ jobs:
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > app/keystore/velanav.jks
             cat > keystore.properties <<EOF
           storeFile=keystore/velanav.jks
-          storePassword=${KEYSTORE_PASSWORD:-velanav123456}
+          storePassword=${KEYSTORE_PASSWORD}
           keyAlias=${KEY_ALIAS:-velanav}
-          keyPassword=${KEY_PASSWORD:-velanav123456}
+          keyPassword=${KEY_PASSWORD}
           EOF
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
           else
