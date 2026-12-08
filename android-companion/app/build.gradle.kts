@@ -19,6 +19,10 @@ val localProps = Properties().apply {
     }
 }
 val amapApiKey = localProps.getProperty("AMAP_API_KEY", "YOUR_AMAP_ANDROID_API_KEY")
+// 可选：构建时写死 Watch 4 配对信息，免去在手机上手动输入。
+// 只从 gitignore 的 local.properties（或 CI Secret）读取，源码中不出现明文。
+val watchPairingKey = localProps.getProperty("WATCH_PAIRING_KEY", "").trim()
+val watchMac = localProps.getProperty("WATCH_MAC", "").trim()
 
 android {
     namespace = "com.jichi.velanav"
@@ -28,13 +32,16 @@ android {
         applicationId = "com.jichi.velanav"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
 
         manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 可选调试：小米运动健康不返回节点时，用设备 did 作为节点 id
         buildConfigField("String", "WEAR_NODE_ID", "\"${localProps.getProperty("WEAR_NODE_ID", "")}\"")
+        // 内置安装器默认配对信息（来自 local.properties / CI Secret）
+        buildConfigField("String", "WATCH_PAIRING_KEY", "\"$watchPairingKey\"")
+        buildConfigField("String", "WATCH_MAC", "\"$watchMac\"")
     }
 
     signingConfigs {

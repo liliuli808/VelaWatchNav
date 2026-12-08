@@ -48,6 +48,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -94,18 +95,18 @@ import java.util.Locale
 import java.util.UUID
 
 // ---- VelaNav 深色设计令牌 ----
-private val Bg = Color(0xFF05080A)
-private val Surface1 = Color(0xFF0D1418)
-private val Surface2 = Color(0xFF121C22)
-private val Surface3 = Color(0xFF16232B)
-private val Stroke = Color(0xFF1F2E37)
-private val Green = Color(0xFF00E676)
-private val GreenDeep = Color(0xFF0A2C1D)
-private val Cyan = Color(0xFF00E5FF)
-private val Amber = Color(0xFFFFC107)
-private val Red = Color(0xFFFF5252)
-private val TextPrimary = Color(0xFFE8F1F3)
-private val TextMuted = Color(0xFF8CA0AA)
+internal val Bg = Color(0xFF05080A)
+internal val Surface1 = Color(0xFF0D1418)
+internal val Surface2 = Color(0xFF121C22)
+internal val Surface3 = Color(0xFF16232B)
+internal val Stroke = Color(0xFF1F2E37)
+internal val Green = Color(0xFF00E676)
+internal val GreenDeep = Color(0xFF0A2C1D)
+internal val Cyan = Color(0xFF00E5FF)
+internal val Amber = Color(0xFFFFC107)
+internal val Red = Color(0xFFFF5252)
+internal val TextPrimary = Color(0xFFE8F1F3)
+internal val TextMuted = Color(0xFF8CA0AA)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,7 +121,8 @@ fun MainScreen(
     onStopNav: () -> Unit,
     onSaveFavorite: (FavoritePlace) -> Unit,
     onDeleteFavorite: (String) -> Unit,
-    onSyncFavorites: () -> Unit
+    onSyncFavorites: () -> Unit,
+    onOpenWatchInstaller: () -> Unit
 ) {
     var selectedMode by remember { mutableStateOf(NavMode.RIDE) }
     var searchKeyword by remember { mutableStateOf("") }
@@ -148,7 +150,7 @@ fun MainScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item { BrandBar(state.watchState.connected) }
+            item { BrandBar(state.watchState.connected, onOpenWatchInstaller) }
 
             item {
                 WatchStatusCard(
@@ -306,7 +308,7 @@ fun MainScreen(
 }
 
 @Composable
-private fun BrandBar(connected: Boolean) {
+private fun BrandBar(connected: Boolean, onOpenWatchInstaller: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -335,6 +337,14 @@ private fun BrandBar(connected: Boolean) {
                 "Redmi Watch 导航桥接",
                 color = TextMuted,
                 fontSize = 12.sp
+            )
+        }
+        IconButton(onClick = onOpenWatchInstaller) {
+            Icon(
+                Icons.Rounded.Watch,
+                contentDescription = "手表安装",
+                tint = TextMuted,
+                modifier = Modifier.size(22.dp)
             )
         }
         StatusPill(connected)

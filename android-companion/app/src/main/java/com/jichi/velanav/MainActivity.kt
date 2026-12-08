@@ -9,11 +9,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.jichi.velanav.data.FavoriteRepository
@@ -21,6 +23,7 @@ import com.jichi.velanav.model.FavoritePlace
 import com.jichi.velanav.model.NavServiceState
 import com.jichi.velanav.service.NavForegroundService
 import com.jichi.velanav.ui.MainScreen
+import com.jichi.velanav.ui.WatchInstallScreen
 import com.jichi.velanav.ui.theme.VelaNavTheme
 
 class MainActivity : ComponentActivity() {
@@ -55,33 +58,41 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             VelaNavTheme {
-                val svc = navService
-                val state by (svc?.uiState ?: kotlinx.coroutines.flow.MutableStateFlow(NavServiceState()))
-                    .collectAsState()
+                var showWatchInstaller by remember { mutableStateOf(false) }
+                BackHandler(enabled = showWatchInstaller) { showWatchInstaller = false }
 
-                MainScreen(
-                    context = this,
-                    state = state,
-                    favorites = favorites,
-                    onReconnectWatch = { svc?.reconnectWatch() },
-                    onPingWatch = { svc?.pingAndWakeWatch() },
-                    onToggleEmulator = { svc?.setEmulatorMode(it) },
-                    onStartNav = { name, lat, lng, mode ->
-                        svc?.startNavigationTo(name, lat, lng, mode)
-                    },
-                    onStopNav = { svc?.stopNavigation(notifyWatch = true) },
-                    onSaveFavorite = { fav ->
-                        favorites = favoriteRepo.upsert(fav)
-                        svc?.syncFavoritesToWatch(favorites)
-                    },
-                    onDeleteFavorite = { id ->
-                        favorites = favoriteRepo.delete(id)
-                        svc?.syncFavoritesToWatch(favorites)
-                    },
-                    onSyncFavorites = {
-                        svc?.syncFavoritesToWatch(favorites)
-                    }
-                )
+                if (showWatchInstaller) {
+                    WatchInstallScreen(onBack = { showWatchInstaller = false })
+                } else {
+                    val svc = navService
+                    val state by (svc?.uiState ?: kotlinx.coroutines.flow.MutableStateFlow(NavServiceState()))
+                        .collectAsState()
+
+                    MainScreen(
+                        context = this,
+                        state = state,
+                        favorites = favorites,
+                        onReconnectWatch = { svc?.reconnectWatch() },
+                        onPingWatch = { svc?.pingAndWakeWatch() },
+                        onToggleEmulator = { svc?.setEmulatorMode(it) },
+                        onStartNav = { name, lat, lng, mode ->
+                            svc?.startNavigationTo(name, lat, lng, mode)
+                        },
+                        onStopNav = { svc?.stopNavigation(notifyWatch = true) },
+                        onSaveFavorite = { fav ->
+                            favorites = favoriteRepo.upsert(fav)
+                            svc?.syncFavoritesToWatch(favorites)
+                        },
+                        onDeleteFavorite = { id ->
+                            favorites = favoriteRepo.delete(id)
+                            svc?.syncFavoritesToWatch(favorites)
+                        },
+                        onSyncFavorites = {
+                            svc?.syncFavoritesToWatch(favorites)
+                        },
+                        onOpenWatchInstaller = { showWatchInstaller = true }
+                    )
+                }
             }
         }
     }
