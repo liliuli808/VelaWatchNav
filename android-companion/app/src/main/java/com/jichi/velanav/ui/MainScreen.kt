@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.DirectionsWalk
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ElectricBike
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
@@ -59,9 +60,11 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,10 +81,15 @@ import com.amap.api.services.core.LatLonPoint
 import com.amap.api.services.core.PoiItemV2
 import com.amap.api.services.poisearch.PoiResultV2
 import com.amap.api.services.poisearch.PoiSearchV2
+import com.jichi.velanav.BuildConfig
 import com.jichi.velanav.model.FavoritePlace
 import com.jichi.velanav.model.NavMode
 import com.jichi.velanav.model.NavServiceState
 import com.jichi.velanav.model.PoiCandidate
+import com.jichi.velanav.update.ReleaseInfo
+import com.jichi.velanav.update.UpdateManager
+import com.jichi.velanav.update.UpdatePhase
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -120,6 +128,17 @@ fun MainScreen(
     var searchResults by remember { mutableStateOf<List<PoiCandidate>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var showAddFavDialog by remember { mutableStateOf(false) }
+    var latestRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var updatePhase by remember { mutableStateOf(UpdatePhase.IDLE) }
+    val scope = rememberCoroutineScope()
+
+    // 启动时静默检查 GitHub Release，有更高版本才显示更新横幅
+    LaunchedEffect(Unit) {
+        val latest = UpdateManager.fetchLatest() ?: return@LaunchedEffect
+        if (UpdateManager.isNewer(latest.version, BuildConfig.VERSION_NAME)) {
+            latestRelease = latest
+        }
+    }
 
     Scaffold(containerColor = Bg) { innerPadding ->
         LazyColumn(
@@ -138,6 +157,29 @@ fun MainScreen(
                     onPingWake = onPingWatch,
                     onSyncFavs = onSyncFavorites
                 )
+            }
+
+            latestRelease?.let { info ->
+                item {
+                    UpdateCard(
+                        info = info,
+                        phase = updatePhase,
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        onUpdate = {
+                            when (updatePhase) {
+                                UpdatePhase.NEED_PERMISSION ->
+                                    UpdateManager.openInstallPermissionSettings(context)
+                                UpdatePhase.DOWNLOADING -> Unit
+                                else -> {
+                                    updatePhase = UpdatePhase.DOWNLOADING
+                                    scope.launch {
+                                        updatePhase = UpdateManager.downloadAndInstall(context, info)
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
             }
 
             if (state.isNavigating) {
@@ -394,6 +436,95 @@ private fun WatchStatusCard(
                     modifier = Modifier.weight(1f),
                     onClick = onSyncFavs
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateCard(
+    info: ReleaseInfo,
+    phase: UpdatePhase,
+    currentVersion: String,
+    onUpdate: () -> Unit
+) {
+    val accent = Cyan
+    Surface(
+        color = Color(0xFF06202A),
+        shape = RoundedCornerShape(18.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "发现新版本 v${info.version}",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    SmallChip("当前 v$currentVersion", TextMuted)
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    when (phase) {
+                        UpdatePhase.DOWNLOADING -> "正在下载安装包…"
+                        UpdatePhase.INSTALLING -> "已下载，请在系统安装器中完成安装"
+                        UpdatePhase.NEED_PERMISSION -> "请允许 VelaNav 安装未知应用后再次点击"
+                        UpdatePhase.FAILED -> "下载失败，请检查网络后重试"
+                        UpdatePhase.IDLE -> "点击立即更新，下载完成后自动拉起安装"
+                    },
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Button(
+                onClick = onUpdate,
+                enabled = phase != UpdatePhase.DOWNLOADING,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = Color(0xFF00212B),
+                    disabledContainerColor = Surface3,
+                    disabledContentColor = TextMuted
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                when (phase) {
+                    UpdatePhase.DOWNLOADING -> CircularProgressIndicator(
+                        color = TextMuted,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    UpdatePhase.INSTALLING -> Text("重新安装", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    UpdatePhase.NEED_PERMISSION -> Text("去授权", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    UpdatePhase.FAILED -> Text("重试", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    UpdatePhase.IDLE -> Text("立即更新", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
