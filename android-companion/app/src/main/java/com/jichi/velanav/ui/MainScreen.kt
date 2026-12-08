@@ -166,10 +166,11 @@ fun MainScreen(
                         phase = updatePhase,
                         currentVersion = BuildConfig.VERSION_NAME,
                         onUpdate = {
-                            when (updatePhase) {
-                                UpdatePhase.NEED_PERMISSION ->
+                            when {
+                                updatePhase == UpdatePhase.DOWNLOADING -> Unit
+                                updatePhase == UpdatePhase.NEED_PERMISSION &&
+                                    !UpdateManager.canInstall(context) ->
                                     UpdateManager.openInstallPermissionSettings(context)
-                                UpdatePhase.DOWNLOADING -> Unit
                                 else -> {
                                     updatePhase = UpdatePhase.DOWNLOADING
                                     scope.launch {
