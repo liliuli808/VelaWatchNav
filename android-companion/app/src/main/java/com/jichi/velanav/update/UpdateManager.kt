@@ -38,7 +38,7 @@ enum class UpdatePhase {
  */
 object UpdateManager {
 
-    private const val API_URL = "https://api.github.com/repos/liliuli808/VelaNavWatchNav/releases/latest"
+    private const val API_URL = "https://api.github.com/repos/liliuli808/VelaWatchNav/releases/latest"
     private const val APK_MIME = "application/vnd.android.package-archive"
 
     suspend fun fetchLatest(): ReleaseInfo? = withContext(Dispatchers.IO) {
